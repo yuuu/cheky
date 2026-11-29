@@ -60,33 +60,49 @@ pub fn show_editor(app: &AppHandle) {
 
 /// Ensure Screen Recording (TCC) access before capturing.
 ///
-/// Without this, an unauthorized process keeps re-triggering the macOS prompt on
-/// every capture and the granted permission only takes effect after a restart. We
-/// preflight first; if not granted, surface the system prompt once and otherwise
-/// guide the user — and crucially do **not** hide windows or attempt capture.
+/// We preflight first; if not granted, show a dialog (every time) that can open the
+/// Screen Recording settings pane directly — and crucially do **not** hide windows or
+/// attempt capture. macOS shows its own prompt only once per app, so relying on it
+/// alone leaves the user without guidance after the first denial. The granted
+/// permission only takes effect after a restart.
 #[cfg(target_os = "macos")]
 fn ensure_screen_access(app: &AppHandle) -> bool {
+    use cheky_core::permissions as perm;
     use core_graphics::access::ScreenCaptureAccess;
     use std::sync::atomic::{AtomicBool, Ordering};
-    /// Whether we have already surfaced the system Screen Recording prompt this run.
+    use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+    use tauri_plugin_opener::OpenerExt;
+    /// Whether we have already called `CGRequestScreenCaptureAccess` this run.
     static SCREEN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-    let access = ScreenCaptureAccess;
-    if access.preflight() {
+    if ScreenCaptureAccess.preflight() {
         return true;
     }
-    if SCREEN_REQUESTED.swap(true, Ordering::SeqCst) {
-        // Already prompted this run: the user must grant and relaunch.
-        notify(
-            app,
-            "Screen Recording permission is required.\n\
-             Enable cheky under System Settings → Privacy & Security → Screen Recording, \
-             then quit and reopen cheky.",
-        );
-    } else {
-        // First time: surface the system prompt (also registers cheky in the list).
-        access.request();
-    }
+    eprintln!("[cheky] Screen Recording permission is missing");
+    let handle = app.clone();
+    app.dialog()
+        .message(perm::SCREEN_RECORDING_MESSAGE)
+        .title(perm::SCREEN_RECORDING_TITLE)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            perm::OPEN_SETTINGS_LABEL.into(),
+            perm::CANCEL_LABEL.into(),
+        ))
+        .show(move |open| {
+            if !open {
+                return;
+            }
+            // Registers cheky in the Screen Recording list so it can be switched on.
+            if !SCREEN_REQUESTED.swap(true, Ordering::SeqCst) {
+                ScreenCaptureAccess.request();
+            }
+            if let Err(e) = handle
+                .opener()
+                .open_url(perm::SCREEN_RECORDING_SETTINGS_URL, None::<&str>)
+            {
+                eprintln!("[cheky] Failed to open System Settings: {e}");
+            }
+        });
     false
 }
 

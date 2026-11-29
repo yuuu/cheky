@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod imaging;
 pub mod ipc;
 pub mod mode;
+pub mod permissions;
 pub mod session;
 pub mod shortcuts;
 
