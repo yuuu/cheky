@@ -1,57 +1,22 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#5BC8F2"/>
-      <stop offset="1" stop-color="#2C7FC9"/>
-    </linearGradient>
-    <radialGradient id="glass" cx="0.38" cy="0.34" r="0.75">
-      <stop offset="0" stop-color="#Bfeefc"/>
-      <stop offset="0.45" stop-color="#56b6db"/>
-      <stop offset="1" stop-color="#1f5e8f"/>
-    </radialGradient>
-    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#eaeef2"/>
-    </linearGradient>
+    <mask id="cut">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <!-- lens ring -->
+      <circle cx="512" cy="560" r="138" fill="#000"/>
+      <circle cx="512" cy="560" r="84" fill="#fff"/>
+      <!-- flash -->
+      <rect x="318" y="398" width="84" height="40" rx="20" fill="#000"/>
+    </mask>
   </defs>
-
-  <!-- 角丸の背景（macOS スタイル） -->
-  <rect x="48" y="48" width="928" height="928" rx="208" fill="url(#bg)"/>
-
-  <!-- カメラ本体 -->
-  <rect x="196" y="332" width="632" height="400" rx="58" fill="url(#body)"/>
-  <!-- 本体上部の段差（チェキらしいツートン） -->
-  <rect x="196" y="332" width="632" height="92" rx="58" fill="#f4f6f8"/>
-  <rect x="196" y="392" width="632" height="32" fill="#f4f6f8"/>
-
-  <!-- レインボーストライプ（ポラロイド/チェキへのオマージュ） -->
-  <g>
-    <rect x="232" y="452" width="34" height="232" rx="17" fill="#ff5252"/>
-    <rect x="232" y="452" width="34" height="186" rx="17" fill="#ffb300"/>
-    <rect x="232" y="452" width="34" height="140" rx="17" fill="#ffd600"/>
-    <rect x="232" y="452" width="34" height="94"  rx="17" fill="#4caf50"/>
-    <rect x="232" y="452" width="34" height="48"  rx="17" fill="#2196f3"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#ffd23f"/>
+  <!-- capture-region corner brackets -->
+  <g fill="none" stroke="#14141f" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M222 338 V222 H338"/>
+    <path d="M686 222 H802 V338"/>
+    <path d="M802 686 V802 H686"/>
+    <path d="M338 802 H222 V686"/>
   </g>
-
-  <!-- フラッシュ -->
-  <rect x="300" y="366" width="104" height="66" rx="16" fill="#ffd23f" stroke="#e6b800" stroke-width="4"/>
-  <!-- ファインダー -->
-  <circle cx="744" cy="399" r="26" fill="#2b3440"/>
-
-  <!-- レンズ -->
-  <circle cx="540" cy="560" r="150" fill="#2b3440"/>
-  <circle cx="540" cy="560" r="124" fill="#465263"/>
-  <circle cx="540" cy="560" r="94" fill="url(#glass)"/>
-  <circle cx="540" cy="560" r="94" fill="none" stroke="#1f2730" stroke-width="6"/>
-  <!-- レンズのハイライト -->
-  <ellipse cx="505" cy="525" rx="34" ry="22" fill="#ffffff" opacity="0.65"/>
-
-  <!-- シャッターボタン -->
-  <rect x="690" y="470" width="74" height="40" rx="20" fill="#ff5252"/>
-
-  <!-- 排出される写真 -->
-  <g>
-    <rect x="372" y="700" width="296" height="150" rx="14" fill="#ffffff" stroke="#d4d9de" stroke-width="4" transform="rotate(-4 520 760)"/>
-    <rect x="392" y="716" width="256" height="92" rx="6" fill="#cfe8f5" transform="rotate(-4 520 760)"/>
-  </g>
+  <!-- camera body -->
+  <rect x="282" y="350" width="460" height="380" rx="96" fill="#14141f" mask="url(#cut)"/>
 </svg>
