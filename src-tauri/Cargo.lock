@@ -686,6 +686,7 @@ name = "cheky"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cheky-core",
  "core-graphics 0.24.0",
  "image",
  "serde",
@@ -699,6 +700,16 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "xcap",
+]
+
+[[package]]
+name = "cheky-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

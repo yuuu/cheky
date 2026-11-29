@@ -7,7 +7,7 @@ A Skitch-style screenshot capture and annotation tool for macOS. Built with Rust
 ## Implemented Features (MVP Core)
 
 - **Tray resident**: Capture from the menu bar icon. The app starts with its window hidden.
-- **Global shortcuts**: `⌘⇧3` full screen / `⌘⇧4` region selection / `⌘⇧5` region selection (capture-type chooser is planned).
+- **Global shortcuts**: `⌘⇧5` region selection / `⌘⇧6` full screen / `⌘⇧7` window selection (also shown in the tray menu).
 - **Capture**: Region selection (drag on a frozen screen with dimensions display) / full screen / window selection (frame highlight).
 - **Annotation editor (Konva.js, non-destructive)**: Arrow, text, rectangle, rounded rectangle, ellipse, line; select/move/resize/delete; undo/redo.
 - **Output**: Save as PNG (save dialog) / copy image to clipboard / drag-out to other apps.
@@ -25,6 +25,15 @@ pnpm tauri dev      # start in development
 pnpm tauri build    # release build (.app / .dmg)
 ```
 
+## Tests
+
+```bash
+pnpm test                                       # frontend unit tests (Vitest)
+cd src-tauri && cargo test -p cheky-core        # Rust unit tests (platform-independent core)
+```
+
+`cheky-core` has no Tauri / xcap / macOS dependency, so its tests run on any OS (CI runs them on Linux).
+
 Once started, the cheky icon appears in the menu bar (the window stays hidden until you capture).
 
 ## macOS Permissions (Important)
@@ -34,7 +43,7 @@ Grant `cheky` (during development, the terminal/built executable) under **System
 
 ## About Shortcut Conflicts
 
-The defaults `⌘⇧3` `⌘⇧4` `⌘⇧5` are the same as the macOS built-in screenshots. Because the OS reserves them, registration may fail; even then the app still launches and you can **capture from the menu bar tray menu**. Disable the built-in feature, or change to different keys (e.g. `⌥⌘4`) via the shortcut settings to be added in the future.
+cheky avoids `⌘⇧3` / `⌘⇧4` (macOS's own full-screen / region screenshots). `⌘⇧5` is also the macOS screenshot toolbar and `⌘⇧6` the Touch Bar screenshot; if a key is taken by the OS or another app, registration fails without stopping the app and you can still **capture from the menu bar tray menu**. The bindings are defined in one place: `BINDINGS` in `src-tauri/crates/cheky-core/src/shortcuts.rs` (display labels in `src/lib/shortcuts.ts`).
 
 ## Editor Controls
 
@@ -50,12 +59,16 @@ The defaults `⌘⇧3` `⌘⇧4` `⌘⇧5` are the same as the macOS built-in sc
 ## Architecture
 
 - **Rust (`src-tauri/`)**: Screen capture (`xcap`), global shortcuts, tray, saving, clipboard, transparent overlay window creation.
-  - `src/capture.rs` — capture and PNG/Data URL conversion
-  - `src/lib.rs` — commands, tray, shortcuts, window control
+  - `src/lib.rs` — Tauri builder (plugins, commands, setup)
+  - `src/flow.rs` — capture flow (trigger → capture → overlay → editor), one capture at a time
+  - `src/commands.rs` — `#[tauri::command]`s (save / copy / drag-out / overlay confirm)
+  - `src/capture.rs` — xcap capture; `src/tray.rs` — tray & app menu; `src/shortcuts.rs` — global shortcuts
+  - `crates/cheky-core/` — platform-independent logic with unit tests (geometry, imaging, capture session, shortcut table, IPC payloads)
 - **Frontend (`src/`)**: Annotation editor and selection overlay built with Svelte + Konva.js.
   - `src/lib/editor.ts` — the Konva-based non-destructive editor core
   - `src/lib/components/Editor.svelte` — editor UI
   - `src/lib/components/Overlay.svelte` — region/window selection UI
+  - `src/lib/{selection,keymap,history,exclusive}.ts` — framework-free logic with Vitest tests (`*.test.ts`)
   - The `main` window (editor) and the `overlay` window load the same page and switch their display based on `window.label`.
 
 ## Current Limitations & Roadmap

@@ -1,30 +1,19 @@
-//! Low-level screen capture and image encoding (xcap / image).
+//! OS screen capture via xcap (monitor under the cursor, window list, single window).
 //!
 //! Note on xcap's coordinate systems:
 //! - `Monitor::{x,y,width,height}` and `Window::{x,y,width,height}` return **logical points**
 //!   (derived from CGDisplayBounds).
 //! - `capture_image()` returns an image in **physical pixels** (points × scale_factor on Retina).
-//! To absorb this difference, region cropping receives ratios (0..1) from the frontend and
-//! multiplies them by the physical pixel image size to crop.
+//!
+//! The pure math on top of this (cropping, window filtering) lives in `cheky_core::geometry`.
 
-use base64::Engine;
-use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, RgbaImage};
-use xcap::Monitor;
-
-/// Position and size of a monitor, in logical points.
-pub struct MonInfo {
-    pub x: i32,
-    pub y: i32,
-    pub logical_w: u32,
-    pub logical_h: u32,
-}
+use cheky_core::geometry::{Bounds, WindowCandidate};
+use image::RgbaImage;
+use xcap::{Monitor, Window};
 
 /// Get the primary monitor. Falls back to the first monitor if `is_primary` is not found.
 fn primary_monitor() -> Result<Monitor, String> {
     let monitors = Monitor::all().map_err(|e| format!("Failed to get monitors: {e}"))?;
-    if monitors.is_empty() {
-        return Err("No available monitor found".into());
-    }
     let idx = monitors
         .iter()
         .position(|m| m.is_primary().unwrap_or(false))
@@ -32,7 +21,7 @@ fn primary_monitor() -> Result<Monitor, String> {
     monitors
         .into_iter()
         .nth(idx)
-        .ok_or_else(|| "Failed to get monitor".into())
+        .ok_or_else(|| "No available monitor found".into())
 }
 
 /// Global cursor position in CGDisplay coordinates (logical points), matching
@@ -63,15 +52,15 @@ fn active_monitor() -> Result<Monitor, String> {
 }
 
 /// Capture the monitor under the cursor and return the image (physical pixels) and
-/// monitor info (logical points). This is what makes capture work on whichever
+/// the monitor bounds (logical points). This is what makes capture work on whichever
 /// display the user is currently using.
-pub fn capture_active() -> Result<(RgbaImage, MonInfo), String> {
+pub fn capture_active() -> Result<(RgbaImage, Bounds), String> {
     let m = active_monitor()?;
-    let info = MonInfo {
+    let bounds = Bounds {
         x: m.x().unwrap_or(0),
         y: m.y().unwrap_or(0),
-        logical_w: m.width().unwrap_or(0),
-        logical_h: m.height().unwrap_or(0),
+        width: m.width().unwrap_or(0),
+        height: m.height().unwrap_or(0),
     };
     let img = m.capture_image().map_err(|e| {
         format!(
@@ -79,21 +68,35 @@ pub fn capture_active() -> Result<(RgbaImage, MonInfo), String> {
              Please allow cheky under System Settings → Privacy & Security → Screen Recording. ({e})"
         )
     })?;
-    Ok((img, info))
+    Ok((img, bounds))
 }
 
-/// Encode an RgbaImage into PNG bytes.
-pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
-    let mut buf = Vec::new();
-    PngEncoder::new(&mut buf)
-        .write_image(img.as_raw(), img.width(), img.height(), ExtendedColorType::Rgba8)
-        .map_err(|e| format!("Failed to encode to PNG: {e}"))?;
-    Ok(buf)
+/// All on-screen windows as plain data (empty if the list cannot be read).
+pub fn list_windows() -> Vec<WindowCandidate> {
+    let Ok(list) = Window::all() else {
+        return vec![];
+    };
+    list.into_iter()
+        .map(|w| WindowCandidate {
+            id: w.id().unwrap_or(0),
+            title: w.title().unwrap_or_default(),
+            app_name: w.app_name().unwrap_or_default(),
+            x: w.x().unwrap_or(0),
+            y: w.y().unwrap_or(0),
+            width: w.width().unwrap_or(0),
+            height: w.height().unwrap_or(0),
+            minimized: w.is_minimized().unwrap_or(false),
+        })
+        .collect()
 }
 
-/// Convert an RgbaImage into a `data:image/png;base64,...` Data URL.
-pub fn to_data_url(img: &RgbaImage) -> Result<String, String> {
-    let png = encode_png(img)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
-    Ok(format!("data:image/png;base64,{b64}"))
+/// Capture a single window by id.
+pub fn capture_window(id: u32) -> Result<RgbaImage, String> {
+    let list = Window::all().map_err(|e| format!("Failed to get the window list: {e}"))?;
+    let win = list
+        .into_iter()
+        .find(|w| w.id().unwrap_or(0) == id)
+        .ok_or("Target window not found")?;
+    win.capture_image()
+        .map_err(|e| format!("Failed to capture the window: {e}"))
 }

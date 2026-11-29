@@ -16,8 +16,10 @@ pnpm install          # install JS deps
 pnpm tauri dev        # run app (Vite dev server + cargo run)
 pnpm tauri build      # release build (.app / .dmg)
 pnpm check            # svelte-check (type-check FE) — keep at 0 errors
+pnpm test             # Vitest unit tests (src/**/*.test.ts)
 cargo build           # (in src-tauri/) compile/link the Rust binary
 cargo check           # (in src-tauri/) fast type-check
+cargo test -p cheky-core   # (in src-tauri/) Rust unit tests; runs on any OS
 ```
 
 Regenerate the app icon (edit `icon-src.svg` first):
@@ -33,28 +35,34 @@ Env notes: `pnpm` is provided by corepack (`corepack enable pnpm`). `esbuild`'s 
 Two windows, both loading the **same** `index.html`; the page picks its UI from `getCurrentWindow().label` (see `src/routes/+page.svelte`):
 
 - **`main`** — the annotation editor. Declared in `tauri.conf.json`, **hidden at startup** (`visible: false`). Shown when a capture completes; the image arrives via the `capture-image` event.
-- **`overlay`** — a transparent, borderless, always-on-top window created **dynamically** in Rust just before region/window capture. It reads its state via the `get_overlay_state` command.
+- **`overlay`** — a transparent, borderless, always-on-top window created in Rust on the **first** region/window capture and then **kept hidden** between captures (never re-created). It reads its state via `get_overlay_state` and re-reads it on the `overlay-refresh` event (sent when a capture starts or ends).
 
 Responsibility split (spec §3.6): **heavy work / OS integration on Rust**, **drawing & interactive editing on the WebView**.
 
-Capture → editor flow:
-1. Trigger (tray menu / global shortcut / `start_capture` command) → `trigger()` hides `main`, waits ~250ms, then captures on the **main thread**.
-2. Fullscreen: capture → emit `capture-image` to `main` → show window.
-3. Region/Window: capture a frozen screenshot → store in `AppData` → open the `overlay`. The overlay confirms via `finish_region` (fraction crop) / `finish_window` (xcap window capture) → emit to `main`.
+Capture → editor flow (`flow.rs`):
+1. Trigger (tray menu / global shortcut / `start_capture` command) → `trigger()` → `CaptureSession::begin` (**ignored if a capture is already in flight**) → hides `main`, waits ~250ms, then captures on the **main thread**.
+2. Fullscreen: capture → emit `capture-image` to `main` → show window → `end_capture`.
+3. Region/Window: capture a frozen screenshot → store in `AppData` → `start_selecting` → show the `overlay`. The overlay confirms via `finish_region` (fraction crop) / `finish_window` (xcap window capture) or cancels via `cancel_overlay`; all paths (and every error) go through `end_capture()` (hide overlay, clear state, session → idle).
 
 Images cross the IPC boundary as **base64 PNG data URLs** (no asset protocol).
 
 ## Key files
 
-Rust (`src-tauri/src/`):
-- `capture.rs` — xcap capture, PNG encode, data-URL conversion, `MonInfo`.
-- `lib.rs` — Tauri builder, plugins, tray, global shortcuts, overlay window creation, all `#[tauri::command]`s.
+Rust (`src-tauri/`, a Cargo workspace):
+- `crates/cheky-core/` — **pure logic, no tauri/xcap/macOS deps**, unit-tested: `geometry` (fraction crop, window filtering), `imaging` (PNG/base64/thumbnail/drag files), `session` (capture state machine), `shortcuts` (`BINDINGS` table), `ipc` (serialized payloads), `mode` (`CaptureMode`). Put new testable logic here.
+- `src/lib.rs` — Tauri builder: plugins, `invoke_handler!`, setup.
+- `src/flow.rs` — trigger / capture / overlay show+hide / deliver to editor / `notify` / `on_main`.
+- `src/commands.rs` — all `#[tauri::command]`s.
+- `src/capture.rs` — xcap capture (monitor under cursor, window list, single window).
+- `src/tray.rs` — app menu + tray; `src/shortcuts.rs` — global shortcut plugin/registration; `src/state.rs` — `AppData`, poison-tolerant `lock()`.
 
 Frontend (`src/`):
 - `lib/editor.ts` — **`ChekyEditor`**, the Konva engine (tools, selection, outlines, history, export). Most editor logic lives here.
 - `lib/components/Editor.svelte` — editor UI (toolbar, color/width, undo/redo, copy/save/drag-out, keyboard shortcuts).
 - `lib/components/Overlay.svelte` — region drag-select (adjustable + "撮影" button) and window hit-test selection.
 - `lib/stores.ts` — `tool` / `color` / `strokeWidth` / `fontSize` stores.
+- `lib/ipc.ts` — IPC payload types + event names (mirror `cheky_core::ipc`); `lib/shortcuts.ts` — shortcut labels (mirror `BINDINGS`).
+- `lib/selection.ts` (overlay geometry), `lib/keymap.ts` (editor keys → actions), `lib/history.ts` (undo/redo), `lib/exclusive.ts` (no concurrent save/copy/drag) — framework-free, tested by `*.test.ts`.
 - `routes/+page.svelte` — label-based routing between Editor and Overlay.
 
 Config: `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`.
@@ -69,7 +77,11 @@ Config: `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`.
 
 **Menu-bar resident app** — on macOS the activation policy is `Accessory` (no Dock icon; lives in the tray). The `main` window's `CloseRequested` is intercepted (`prevent_close` + `hide`), so closing the editor never quits the app and the (hidden) `main` window keeps the process alive. Quit only via the tray "Quit cheky" (`app.exit(0)`); the tray "Open Editor" re-shows the hidden editor.
 
-**Global shortcuts** `⌘⇧3/4/5` collide with macOS built-in screenshots; registration may fail. It is intentionally **non-fatal** (logged, app still starts; use the tray menu). Don't make it `?`-propagate.
+**Global shortcuts** are `⌘⇧5` region / `⌘⇧6` full screen / `⌘⇧7` window, defined once in `cheky_core::shortcuts::BINDINGS` (also used for the tray menu's key equivalents; FE labels in `lib/shortcuts.ts`). `⌘⇧3/4` are avoided (macOS built-ins). Registration failure is intentionally **non-fatal** (logged, app still starts; use the tray menu). Don't make it `?`-propagate.
+
+**One capture at a time** — `AppData::session` (`cheky_core::session::CaptureSession`) rejects triggers while capturing/selecting. Every exit path must call `flow::end_capture`, or captures stay blocked.
+
+**Blocking commands** — synchronous `#[tauri::command]`s run on the **main thread**. Anything that waits on the UI (e.g. `blocking_save_file`) must be an `async` command, or the app deadlocks (this was the Save freeze).
 
 **Screen Recording permission (TCC)** is required for any capture. `trigger()` calls `ensure_screen_access()` which **preflights** via `core-graphics` `CGPreflightScreenCaptureAccess` before hiding windows or capturing; if access is missing it surfaces the system prompt **once** (`CGRequestScreenCaptureAccess`) and otherwise tells the user to grant + relaunch — it must **not** hide windows when unauthorized (otherwise everything disappears with no capture). macOS only applies a newly granted permission after the process **restarts**. For a **built** app, an unsigned/ad-hoc binary makes TCC re-prompt whenever the binary hash changes (every rebuild); sign with a stable Developer ID identity for the grant to persist across updates.
 
@@ -89,11 +101,13 @@ Config: `src-tauri/tauri.conf.json`, `src-tauri/capabilities/default.json`.
 
 ## Known issues / roadmap
 
-- **Capture launch latency**: opening the overlay reloads the SvelteKit app each time (slow in `tauri dev`); PNG encoding of full-screen and the fixed 250ms wait also contribute. Planned: persist a hidden overlay window, faster PNG compression, trim the wait.
+- **Capture launch latency**: the overlay is now persisted (only the first capture loads the page), but PNG encoding of full-screen and the fixed 250ms wait still contribute. Planned: faster PNG compression, trim the wait.
 - Multi-display: capture targets the **monitor under the cursor** (`capture::capture_active` via `Monitor::from_point` + `CGEvent` cursor location). Region selection within a single display works; **spanning a region across displays is not supported**.
 - Not yet implemented (spec "future"/later phases): pen, highlight, blur/mosaic, crop, delayed capture, image/PDF import, PDF/TIFF export, OS share sheet, scrolling capture, recording, OCR, stamps, sequential step numbers, user-configurable shortcuts, capture-type chooser for `⌘⇧5`.
 
 ## Verifying changes
 
 - FE: `pnpm check` must be 0 errors. Backend: `cargo build` must link.
+- Tests: `pnpm test` and `cargo test -p cheky-core` must pass (CI: `.github/workflows/test.yml`).
+- On a non-macOS host the full app crate can't be built natively; `cargo check --target aarch64-apple-darwin` type-checks it if a C compiler for objc build scripts is available.
 - Functional check requires the GUI + Screen Recording permission, so it's interactive: run `pnpm tauri dev`, capture (tray or shortcut), annotate, then save/copy/drag-out.

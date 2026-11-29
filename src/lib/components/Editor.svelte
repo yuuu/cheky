@@ -4,9 +4,11 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { startDrag } from "@crabnebula/tauri-plugin-drag";
   import { ChekyEditor } from "$lib/editor";
+  import { exclusive } from "$lib/exclusive";
+  import { CAPTURE_IMAGE_EVENT, type CaptureMode, type CapturePayload, type DragFiles } from "$lib/ipc";
+  import { resolveEditorKey } from "$lib/keymap";
+  import { CAPTURE_SHORTCUTS } from "$lib/shortcuts";
   import { tool, color, strokeWidth, fontSize, type Tool } from "$lib/stores";
-
-  type CapturePayload = { dataUrl: string; width: number; height: number };
 
   let canvasEl: HTMLDivElement;
   let editor: ChekyEditor | undefined;
@@ -52,7 +54,7 @@
     editor.setStrokeWidth($strokeWidth);
     editor.setFontSize($fontSize);
 
-    unlisten = await listen<CapturePayload>("capture-image", (e) => {
+    unlisten = await listen<CapturePayload>(CAPTURE_IMAGE_EVENT, (e) => {
       editor!.loadImage(e.payload.dataUrl, e.payload.width, e.payload.height);
       refresh();
     });
@@ -95,7 +97,8 @@
     editor?.setTool(t);
   }
 
-  async function doSave() {
+  // Output actions are exclusive: e.g. repeated ⌘S while the save dialog is open is ignored.
+  const doSave = exclusive(async () => {
     if (!editor?.hasImage()) return;
     try {
       const saved = await invoke<boolean>("save_png", { base64: editor.exportBase64() });
@@ -103,9 +106,9 @@
     } catch (err) {
       showToast(`Save failed: ${err}`);
     }
-  }
+  });
 
-  async function doCopy() {
+  const doCopy = exclusive(async () => {
     if (!editor?.hasImage()) return;
     try {
       await invoke("copy_png", { base64: editor.exportBase64() });
@@ -113,66 +116,62 @@
     } catch (err) {
       showToast(`Copy failed: ${err}`);
     }
-  }
+  });
 
-  async function newCapture(mode: string) {
-    await invoke("start_capture", { mode });
+  async function newCapture(mode: CaptureMode) {
+    try {
+      await invoke("start_capture", { mode });
+    } catch (err) {
+      showToast(`Capture failed: ${err}`);
+    }
   }
 
   // Drag-out (S-03): write the annotated image to a temp file and start the OS native drag
-  async function onDragOut(e: DragEvent) {
-    e.preventDefault();
+  const dragOut = exclusive(async () => {
     if (!editor?.hasImage()) return;
     try {
-      const files = await invoke<{ path: string; icon: string }>("save_temp_png", {
-        base64: editor.exportBase64(),
-      });
+      const files = await invoke<DragFiles>("save_temp_png", { base64: editor.exportBase64() });
       await startDrag({ item: [files.path], icon: files.icon });
     } catch (err) {
       showToast(`Drag failed: ${err}`);
     }
+  });
+
+  function onDragOut(e: DragEvent) {
+    e.preventDefault();
+    dragOut();
   }
 
   function onKeydown(e: KeyboardEvent) {
-    const target = e.target as HTMLElement;
-    if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
-
-    const meta = e.metaKey || e.ctrlKey;
-    if (meta && e.key.toLowerCase() === "z") {
-      e.preventDefault();
-      if (e.shiftKey) editor?.redo();
-      else editor?.undo();
-      return;
+    const action = resolveEditorKey({
+      key: e.key,
+      metaKey: e.metaKey,
+      ctrlKey: e.ctrlKey,
+      shiftKey: e.shiftKey,
+      targetTag: (e.target as HTMLElement | null)?.tagName,
+    });
+    if (!action) return;
+    if (action.type !== "tool") e.preventDefault();
+    switch (action.type) {
+      case "undo":
+        editor?.undo();
+        break;
+      case "redo":
+        editor?.redo();
+        break;
+      case "save":
+        doSave();
+        break;
+      case "copy":
+        doCopy();
+        break;
+      case "delete":
+        editor?.deleteSelected();
+        break;
+      case "tool":
+        selectTool(action.tool);
+        break;
     }
-    if (meta && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      doSave();
-      return;
-    }
-    if (meta && e.key.toLowerCase() === "c") {
-      e.preventDefault();
-      doCopy();
-      return;
-    }
-    if (meta) return;
-
-    if (e.key === "Delete" || e.key === "Backspace") {
-      e.preventDefault();
-      editor?.deleteSelected();
-      return;
-    }
-
-    const map: Record<string, Tool> = {
-      v: "select",
-      escape: "select",
-      a: "arrow",
-      t: "text",
-      r: "rect",
-      l: "line",
-      e: "ellipse",
-    };
-    const t = map[e.key.toLowerCase()];
-    if (t) selectTool(t);
   }
 </script>
 
@@ -191,9 +190,9 @@
       </button>
     {/each}
     <div class="spacer"></div>
-    <button class="cap" onclick={() => newCapture("region")} title="Region (⌘⇧4)">+ Region</button>
-    <button class="cap" onclick={() => newCapture("fullscreen")} title="Full screen (⌘⇧3)">+ Full screen</button>
-    <button class="cap" onclick={() => newCapture("window")} title="Window">+ Window</button>
+    <button class="cap" onclick={() => newCapture("region")} title="Region ({CAPTURE_SHORTCUTS.region})">+ Region</button>
+    <button class="cap" onclick={() => newCapture("fullscreen")} title="Full screen ({CAPTURE_SHORTCUTS.fullscreen})">+ Full screen</button>
+    <button class="cap" onclick={() => newCapture("window")} title="Window ({CAPTURE_SHORTCUTS.window})">+ Window</button>
   </div>
 
   <!-- Canvas -->
@@ -202,7 +201,9 @@
     {#if !hasImage}
       <div class="empty">
         <p>Capture from the menu bar icon or a shortcut</p>
-        <p class="keys">⌘⇧3 Full screen · ⌘⇧4 Region</p>
+        <p class="keys">
+          {CAPTURE_SHORTCUTS.region} Region · {CAPTURE_SHORTCUTS.fullscreen} Full screen · {CAPTURE_SHORTCUTS.window} Window
+        </p>
         <div class="empty-actions">
           <button onclick={() => newCapture("region")}>Select region</button>
           <button onclick={() => newCapture("fullscreen")}>Full screen</button>

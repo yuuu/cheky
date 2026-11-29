@@ -1,5 +1,6 @@
 import Konva from "konva";
 import type { Tool } from "./stores";
+import { History } from "./history";
 
 /**
  * The core of the annotation editor. Holds the captured image in a background layer and
@@ -40,8 +41,8 @@ export class ChekyEditor {
   private anchors: Konva.Circle[] = [];
   private anchoredNode: Konva.Line | null = null;
 
-  private history: string[] = [];
-  private histIndex = -1;
+  /** JSON snapshots of the annotation nodes. */
+  private history = new History<string>();
 
   /** Called when Undo/Redo availability or the selection state changes. */
   onChange?: () => void;
@@ -176,9 +177,7 @@ export class ChekyEditor {
       this.syncOutlines();
 
       this.fit();
-      this.history = [];
-      this.histIndex = -1;
-      this.pushHistory();
+      this.history.reset(this.snapshot());
       this.onChange?.();
     };
     imageObj.src = dataUrl;
@@ -532,9 +531,7 @@ export class ChekyEditor {
 
   private pushHistory() {
     this.syncOutlines();
-    this.history = this.history.slice(0, this.histIndex + 1);
     this.history.push(this.snapshot());
-    this.histIndex = this.history.length - 1;
     this.onChange?.();
   }
 
@@ -552,27 +549,25 @@ export class ChekyEditor {
   }
 
   undo() {
-    if (this.histIndex > 0) {
-      this.histIndex--;
-      this.restore(this.history[this.histIndex]);
-      this.onChange?.();
-    }
+    const state = this.history.undo();
+    if (state === undefined) return;
+    this.restore(state);
+    this.onChange?.();
   }
 
   redo() {
-    if (this.histIndex < this.history.length - 1) {
-      this.histIndex++;
-      this.restore(this.history[this.histIndex]);
-      this.onChange?.();
-    }
+    const state = this.history.redo();
+    if (state === undefined) return;
+    this.restore(state);
+    this.onChange?.();
   }
 
   canUndo(): boolean {
-    return this.histIndex > 0;
+    return this.history.canUndo();
   }
 
   canRedo(): boolean {
-    return this.histIndex < this.history.length - 1;
+    return this.history.canRedo();
   }
 
   // --- Export -------------------------------------------------------------
